@@ -1,0 +1,362 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>2-Player Grid Encirclement Game</title>
+<style>
+  body {
+    font-family: sans-serif;
+    text-align: center;
+    margin: 0;
+    background: #f0f0f0;
+  }
+
+  #header {
+    display: flex;
+    justify-content: space-around;
+    align-items: center;
+    padding: 10px;
+    background: #222;
+    color: white;
+    font-size: 18px;
+  }
+
+  #grid {
+    display: grid;
+    grid-template-columns: repeat(20, 25px);
+    grid-template-rows: repeat(20, 25px);
+    gap: 1px;
+    margin: 20px auto;
+    width: calc(20 * 26px);
+    height: calc(20 * 26px);
+    background: #444;
+    border: 2px solid #222;
+  }
+
+  .cell {
+    width: 25px;
+    height: 25px;
+    background-color: #eee;
+    border-radius: 3px;
+    box-sizing: border-box;
+    user-select: none;
+    border: 1px solid #bbb;
+  }
+
+  .p1 {
+    background-color: #1e90ff;
+  }
+
+  .p2 {
+    background-color: #dc3545;
+  }
+
+  .active-p1 {
+    outline: 3px solid #ffff66;
+  }
+
+  .active-p2 {
+    outline: 3px solid #ffcc88;
+  }
+
+  #restartBtn {
+    margin: 15px;
+    padding: 10px 25px;
+    font-size: 18px;
+    cursor: pointer;
+    border: none;
+    border-radius: 5px;
+    background-color: #28a745;
+    color: white;
+    transition: background-color 0.3s ease;
+  }
+
+  #restartBtn:hover {
+    background-color: #218838;
+  }
+
+  #message {
+    font-size: 22px;
+    margin: 15px;
+    min-height: 30px;
+    font-weight: bold;
+  }
+</style>
+</head>
+<body>
+
+<div id="header">
+  <div>🟦 Player 1 (WASD) Digs: <span id="p1Digs">200</span> | Score: <span id="p1Score">1</span></div>
+  <div>⏳ Time Left: <span id="timer">60</span>s</div>
+  <div>🟥 Player 2 (IJKL) Digs: <span id="p2Digs">200</span> | Score: <span id="p2Score">1</span></div>
+</div>
+
+<div id="grid"></div>
+
+<button id="restartBtn">🔄 Restart Game</button>
+<div id="message"></div>
+
+<script>
+  const gridSize = 20;
+  const maxDigs = 200;
+  const maxTime = 60;
+
+  const grid = document.getElementById('grid');
+  const timerEl = document.getElementById('timer');
+  const p1DigsEl = document.getElementById('p1Digs');
+  const p2DigsEl = document.getElementById('p2Digs');
+  const p1ScoreEl = document.getElementById('p1Score');
+  const p2ScoreEl = document.getElementById('p2Score');
+  const restartBtn = document.getElementById('restartBtn');
+  const messageEl = document.getElementById('message');
+
+  let cells = [];
+  let ownership = []; // 0 = neutral, 1 = p1, 2 = p2
+
+  let p1 = { x: 0, y: 0 };
+  let p2 = { x: gridSize - 1, y: gridSize - 1 };
+
+  let p1Digs = maxDigs;
+  let p2Digs = maxDigs;
+  let timeLeft = maxTime;
+  let timerInterval = null;
+
+  function createGrid() {
+    grid.innerHTML = '';
+    cells = [];
+    ownership = Array.from({ length: gridSize }, () => Array(gridSize).fill(0));
+
+    for (let y = 0; y < gridSize; y++) {
+      for (let x = 0; x < gridSize; x++) {
+        const cell = document.createElement('div');
+        cell.classList.add('cell');
+        grid.appendChild(cell);
+        cells.push(cell);
+      }
+    }
+  }
+
+  function getIndex(x, y) {
+    return y * gridSize + x;
+  }
+
+  function renderGrid() {
+    for (let y = 0; y < gridSize; y++) {
+      for (let x = 0; x < gridSize; x++) {
+        const idx = getIndex(x, y);
+        const cell = cells[idx];
+        cell.className = 'cell'; // reset classes
+
+        if (ownership[y][x] === 1) cell.classList.add('p1');
+        else if (ownership[y][x] === 2) cell.classList.add('p2');
+
+        if (p1.x === x && p1.y === y) cell.classList.add('active-p1');
+        if (p2.x === x && p2.y === y) cell.classList.add('active-p2');
+      }
+    }
+  }
+
+  // BFS to find all connected cells of given player starting from (x,y)
+  function getConnectedGroup(x, y, playerVal) {
+    const visited = Array.from({ length: gridSize }, () => Array(gridSize).fill(false));
+    const queue = [];
+    const group = [];
+
+    queue.push([x, y]);
+    visited[y][x] = true;
+    group.push([x, y]);
+
+    while (queue.length > 0) {
+      const [cx, cy] = queue.shift();
+
+      for (const [dx, dy] of [[-1,0],[1,0],[0,-1],[0,1]]) {
+        const nx = cx + dx;
+        const ny = cy + dy;
+
+        if (nx >= 0 && nx < gridSize && ny >= 0 && ny < gridSize) {
+          if (!visited[ny][nx] && ownership[ny][nx] === playerVal) {
+            visited[ny][nx] = true;
+            queue.push([nx, ny]);
+            group.push([nx, ny]);
+          }
+        }
+      }
+    }
+
+    return group;
+  }
+
+  // Check if group is fully surrounded by the opponent (no group cell touches border or any cell not owned by opponent)
+  function isGroupSurrounded(group, opponentVal) {
+    for (const [x, y] of group) {
+      // If on border, can't be surrounded
+      if (x === 0 || y === 0 || x === gridSize - 1 || y === gridSize - 1) return false;
+
+      // Check neighbors around group cell, if any neighbor is not opponentVal or not in group, group is not surrounded
+      for (const [dx, dy] of [[-1,0],[1,0],[0,-1],[0,1]]) {
+        const nx = x + dx;
+        const ny = y + dy;
+
+        if (nx < 0 || nx >= gridSize || ny < 0 || ny >= gridSize) return false; // outside board means not surrounded
+
+        if (ownership[ny][nx] !== opponentVal && !group.some(([gx, gy]) => gx === nx && gy === ny)) {
+          return false;
+        }
+      }
+    }
+    return true;
+  }
+
+  // Check entire board for any surrounded groups of playerVal cells surrounded by opponentVal cells, flip them to opponentVal
+  function checkAndFlipSurroundedGroups(playerVal, opponentVal) {
+    const visited = Array.from({ length: gridSize }, () => Array(gridSize).fill(false));
+    for(let y = 0; y < gridSize; y++) {
+      for(let x = 0; x < gridSize; x++) {
+        if(!visited[y][x] && ownership[y][x] === playerVal) {
+          const group = getConnectedGroup(x, y, playerVal);
+          group.forEach(([gx, gy]) => visited[gy][gx] = true);
+          if(isGroupSurrounded(group, opponentVal)) {
+            group.forEach(([gx, gy]) => ownership[gy][gx] = opponentVal);
+          }
+        }
+      }
+    }
+  }
+
+  function updateScores() {
+    let p1Count = 0, p2Count = 0;
+    for(let y = 0; y < gridSize; y++) {
+      for(let x = 0; x < gridSize; x++) {
+        if(ownership[y][x] === 1) p1Count++;
+        else if(ownership[y][x] === 2) p2Count++;
+      }
+    }
+    p1ScoreEl.textContent = p1Count;
+    p2ScoreEl.textContent = p2Count;
+    return [p1Count, p2Count];
+  }
+
+  function announceWinner(scoreP1, scoreP2) {
+    if(scoreP1 > scoreP2) messageEl.textContent = "🟦 Player 1 Wins!";
+    else if(scoreP2 > scoreP1) messageEl.textContent = "🟥 Player 2 Wins!";
+    else messageEl.textContent = "It's a Draw!";
+  }
+
+  function move(player, key) {
+    if(timeLeft <= 0) return;
+
+    const isP1 = player === 1;
+    const pos = isP1 ? p1 : p2;
+    const digsLeft = isP1 ? p1Digs : p2Digs;
+
+    if(digsLeft <= 0) return;
+
+    const moveMap = {
+      'w': [0, -1], 's': [0, 1], 'a': [-1, 0], 'd': [1, 0],
+      'i': [0, -1], 'k': [0, 1], 'j': [-1, 0], 'l': [1, 0],
+    };
+
+    const dir = moveMap[key];
+    if(!dir) return;
+
+    const [dx, dy] = dir;
+    const newX = pos.x + dx;
+    const newY = pos.y + dy;
+
+    if(newX < 0 || newX >= gridSize || newY < 0 || newY >= gridSize) return;
+
+    pos.x = newX;
+    pos.y = newY;
+
+    const opponentVal = isP1 ? 2 : 1;
+
+    // If dug cell owned by opponent, flip immediately
+    if(ownership[newY][newX] === opponentVal) {
+      ownership[newY][newX] = player;
+    } else {
+      // Capture if neutral or own cell
+      ownership[newY][newX] = player;
+    }
+
+    // Deduct dig
+    if(isP1) p1Digs--;
+    else p2Digs--;
+
+    // Check surrounded groups of opponent cells and flip them
+    checkAndFlipSurroundedGroups(opponentVal, player);
+
+    // Update UI
+    p1DigsEl.textContent = p1Digs;
+    p2DigsEl.textContent = p2Digs;
+
+    const [scoreP1, scoreP2] = updateScores();
+
+    renderGrid();
+
+    // If digs exhausted or time up, check winner immediately
+    if(p1Digs <= 0 && p2Digs <= 0) {
+      clearInterval(timerInterval);
+      announceWinner(scoreP1, scoreP2);
+    }
+  }
+
+  function startTimer() {
+    clearInterval(timerInterval);
+    timeLeft = maxTime;
+    timerEl.textContent = timeLeft;
+    timerInterval = setInterval(() => {
+      timeLeft--;
+      timerEl.textContent = timeLeft;
+
+      if(timeLeft <= 0) {
+        clearInterval(timerInterval);
+        const [scoreP1, scoreP2] = updateScores();
+        announceWinner(scoreP1, scoreP2);
+      }
+    }, 1000);
+  }
+
+  function restartGame() {
+    p1 = { x: 0, y: 0 };
+    p2 = { x: gridSize - 1, y: gridSize - 1 };
+    p1Digs = maxDigs;
+    p2Digs = maxDigs;
+    messageEl.textContent = '';
+
+    createGrid();
+
+    // Start positions captured by players
+    ownership[0][0] = 1;
+    ownership[gridSize - 1][gridSize - 1] = 2;
+
+    p1DigsEl.textContent = p1Digs;
+    p2DigsEl.textContent = p2Digs;
+    updateScores();
+    renderGrid();
+
+    startTimer();
+  }
+
+  document.addEventListener('keydown', e => {
+    const key = e.key.toLowerCase();
+
+    // Player 1 keys: w,s,a,d
+    if(['w','a','s','d'].includes(key)) {
+      move(1, key);
+    }
+    // Player 2 keys: i,j,k,l
+    else if(['i','j','k','l'].includes(key)) {
+      move(2, key);
+    }
+  });
+
+  restartBtn.addEventListener('click', restartGame);
+
+  // Initialize
+  restartGame();
+
+</script>
+
+</body>
+</html>
